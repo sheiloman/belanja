@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Auto Video Trigger</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 24px auto; padding: 0 16px; }
+    label { display: block; margin-top: 12px; font-weight: 600; }
+    input, select, button { width: 100%; padding: 10px; margin-top: 6px; box-sizing: border-box; font-size: 15px; }
+    button { cursor: pointer; font-weight: 700; margin-top: 16px; }
+    .card { background: #f3f4f6; padding: 12px; border-radius: 8px; margin-top: 16px; }
+    pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
+    a { display: inline-block; margin-top: 8px; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h2>Auto Video Render (Ide ke MP4)</h2>
+
+  <label>Owner / Repo</label>
+  <input id="repo" placeholder="username/auto-video-pipeline" />
+
+  <label>Workflow File</label>
+  <input id="workflow" value="render.yml" />
+
+  <label>Fine-grained PAT (lokal di browser)</label>
+  <input id="pat" type="password" placeholder="github_pat_..." />
+
+  <label>Ide atau Judul Video</label>
+  <input id="title" placeholder="Contoh: 3 Fakta Menarik Tentang Kopi" />
+
+  <label>Rasio Video</label>
+  <select id="ratio">
+    <option value="9:16">9:16 (Shorts / Reels / TikTok)</option>
+    <option value="16:9">16:9 (YouTube Landscape)</option>
+    <option value="1:1">1:1 (Feed Persegi)</option>
+  </select>
+
+  <label>Voice TTS</label>
+  <select id="voice">
+    <option value="id-ID-ArdiNeural">id-ID-ArdiNeural (Pria)</option>
+    <option value="id-ID-GadisNeural">id-ID-GadisNeural (Wanita)</option>
+  </select>
+
+  <button id="send">Kirim & Pantau Render</button>
+
+  <div class="card">
+    <pre id="status">Siap.</pre>
+    <div id="links"></div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const repoEl = $("repo"), wfEl = $("workflow"), patEl = $("pat");
+    const ratioEl = $("ratio"), voiceEl = $("voice");
+    const statusEl = $("status"), linksEl = $("links");
+
+    repoEl.value = localStorage.getItem("gh_repo") || "";
+    wfEl.value = localStorage.getItem("gh_wf") || "render.yml";
+    patEl.value = localStorage.getItem("gh_pat") || "";
+    ratioEl.value = localStorage.getItem("gh_ratio") || "9:16";
+    voiceEl.value = localStorage.getItem("gh_voice") || "id-ID-ArdiNeural";
+
+    const headers = (pat) => ({
+      "Authorization": `Bearer ${pat}`,
+      "Accept": "application/vnd.github+json",
+      "Content-Type": "application/json"
+    });
+
+    async function pollRun(repo, wf, pat, startedAt) {
+      const deadline = Date.now() + 10 * 60 * 1000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 8000));
+        const res = await fetch(
+          `https://api.github.com/repos/${repo}/actions/workflows/${wf}/runs?event=workflow_dispatch&per_page=5`,
+          { headers: headers(pat) }
+        );
+        if (!res.ok) {
+          statusEl.textContent = `Gagal cek status (${res.status}).`;
+          return;
+        }
+        const data = await res.json();
+        const run = (data.workflow_runs || []).find(
+          (r) => new Date(r.created_at).getTime() >= startedAt - 15000
+        );
+        if (!run) {
+          statusEl.textContent = "Menunggu run muncul di GitHub Actions...";
+          continue;
+        }
+        statusEl.textContent = `Run #${run.run_number} — status: ${run.status}${run.conclusion ? ` (${run.conclusion})` : ""}`;
+        linksEl.innerHTML = `<a href="${run.html_url}" target="_blank" rel="noopener">Buka halaman run di GitHub</a>`;
+
+        if (run.status === "completed") {
+          if (run.conclusion === "success") {
+            const artRes = await fetch(run.artifacts_url, { headers: headers(pat) });
+            if (artRes.ok) {
+              const artData = await artRes.json();
+              const names = (artData.artifacts || []).map((a) => a.name).join(", ");
+              statusEl.textContent += `\nArtifact siap: ${names || "ada"} (unduh di halaman run GitHub).`;
+            }
+          }
+          return;
+        }
+      }
+      statusEl.textContent = "Polling berhenti. Cek manual di tab Actions GitHub.";
+    }
+
+    $("send").addEventListener("click", async () => {
+      const repo = repoEl.value.trim();
+      const wf = wfEl.value.trim();
+      const pat = patEl.value.trim();
+      const title = $("title").value.trim();
+      const ratio = ratioEl.value;
+      const voice = voiceEl.value;
+
+      if (!repo || !pat || !title) {
+        statusEl.textContent = "Isi Owner/Repo, PAT, dan Ide/Judul video terlebih dahulu.";
+        return;
+      }
+
+      localStorage.setItem("gh_repo", repo);
+      localStorage.setItem("gh_wf", wf);
+      localStorage.setItem("gh_pat", pat);
+      localStorage.setItem("gh_ratio", ratio);
+      localStorage.setItem("gh_voice", voice);
+
+      linksEl.innerHTML = "";
+      const startedAt = Date.now();
+      statusEl.textContent = "Mengirim workflow_dispatch...";
+
+      const res = await fetch(
+        `https://api.github.com/repos/${repo}/actions/workflows/${wf}/dispatches`,
+        {
+          method: "POST",
+          headers: headers(pat),
+          body: JSON.stringify({
+            ref: "main",
+            inputs: { title, ratio, voice }
+          })
+        }
+      );
+
+      if (res.status !== 204) {
+        statusEl.textContent = `Gagal memicu (${res.status}): ${await res.text()}`;
+        return;
+      }
+
+      statusEl.textContent = "Berhasil dipicu. Memantau status render...";
+      pollRun(repo, wf, pat, startedAt);
+    });
+  </script>
+</body>
+</html>
